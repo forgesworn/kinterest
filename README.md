@@ -3,6 +3,8 @@
 A shared family pocket-money ledger — parent and child look at the same account.
 No card, no real money, ever. Part of the KIN suite.
 
+**Needs:** A browser or Android phone, built from source. Nostr relays and a mandatory My Signet sign-in for guardians. No real money moves and no card is used.
+
 ## Status
 
 v0.2.0 (Android versionCode 2) — My Signet sign-in is now mandatory for

@@ -2,6 +2,8 @@
 
 > Shared family pocket-money ledger for recording balances without moving real money.
 
+Needs: A browser or Android phone, built from source. Nostr relays and a mandatory My Signet sign-in for guardians. No real money moves and no card is used.
+
 ## Documentation
 
 - [Run the app](https://github.com/forgesworn/kinterest/blob/main/README.md): Current scope, development commands and Android build.
