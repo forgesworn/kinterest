@@ -1,25 +1,6 @@
-// Live QR scanner: getUserMedia + jsQR frame decoding. Port of charter's
-// `apps/charter-app/src/components/QRScanner.tsx` ("the 'works quite well'
-// one" — see this task's brief), trimmed to what this app's pairing flow
-// needs and restyled onto this app's own theme.css tokens rather than
-// charter's Kintrinsic ones. Kept from charter almost verbatim: `onScan`
-// returning `false` keeps the camera scanning past a stray/foreign QR
-// (a family member's other QR code in frame) instead of freezing on it;
-// progressive-enhancement zoom (hardware `zoom` capability where a camera
-// exposes one, a digital centre-crop fallback otherwise).
-//
-// Total on garbage frames: `jsQR` itself already returns `null` rather than
-// throwing on a frame with no decodable code — every branch below treats
-// "not decoded yet" and "decoded but the caller rejected it" identically
-// (keep scanning), never surfacing either as an error. The one real failure
-// mode is the camera itself being unavailable (permission denied, no
-// device, insecure context) — surfaced once via `error`, at which point the
-// caller's own paste-fallback (this task's "Camera-less fallback: paste the
-// QR text") is the way forward; this component has no text-input UI of its
-// own by design, so ChildOnboarding.tsx owns that half.
-
+// A foreign QR keeps the camera running. ChildOnboarding owns the paste fallback.
 import { useEffect, useRef, useCallback, useState } from 'react'
-import jsQR from 'jsqr'
+import { start, type Camera } from '@forgesworn/qr/camera'
 
 interface Props {
   onScan: (data: string) => boolean
@@ -70,10 +51,8 @@ export function nextZoom(
 
 export function QRScanner({ onScan, active }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const streamRef = useRef<MediaStream | null>(null)
+  const cameraRef = useRef<Camera | null>(null)
   const trackRef = useRef<MediaStreamTrack | null>(null)
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const doneRef = useRef(false)
   const onScanRef = useRef(onScan)
   const [error, setError] = useState<string | null>(null)
@@ -87,14 +66,8 @@ export function QRScanner({ onScan, active }: Props) {
   onScanRef.current = onScan
 
   const stopCamera = useCallback(() => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current)
-      timerRef.current = null
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop())
-      streamRef.current = null
-    }
+    cameraRef.current?.stop()
+    cameraRef.current = null
     trackRef.current = null
     if (videoRef.current) {
       videoRef.current.srcObject = null
@@ -163,22 +136,21 @@ export function QRScanner({ onScan, active }: Props) {
     let mounted = true
     doneRef.current = false
 
-    async function start() {
-      try {
-        if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error('no mediaDevices')
-        }
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: VIDEO_CONSTRAINTS,
-          audio: false,
-        })
-
-        if (!mounted) {
-          stream.getTracks().forEach((t) => t.stop())
-          return
-        }
-        streamRef.current = stream
-
+    const video = videoRef.current
+    if (!video) return
+    cameraRef.current = start(video, (text) => {
+      if (text && !doneRef.current && onScanRef.current(text)) {
+        doneRef.current = true
+        stopCamera()
+      }
+    }, {
+      video: VIDEO_CONSTRAINTS,
+      interval: 150,
+      region: (source) => scanSourceRect(source.videoWidth, source.videoHeight, hardwareZoomRef.current ? 1 : zoomRef.current),
+      onError: () => {
+        if (mounted) setError("Couldn't open the camera. You can type the code in below instead.")
+      },
+      onStream: (stream) => {
         const track = stream.getVideoTracks()[0] ?? null
         trackRef.current = track
         const caps = track?.getCapabilities?.() as Record<string, unknown> | undefined
@@ -205,61 +177,8 @@ export function QRScanner({ onScan, active }: Props) {
           zoomRef.current = startZoom
           setZoom(startZoom)
         }
-
-        const video = videoRef.current
-        if (!video) return
-        video.srcObject = stream
-        await video.play()
-
-        scanFrame()
-      } catch {
-        if (mounted) setError("Couldn't open the camera. You can type the code in below instead.")
-      }
-    }
-
-    function scanFrame() {
-      if (!mounted || doneRef.current) return
-
-      const video = videoRef.current
-      const canvas = canvasRef.current
-      if (!video || !canvas || video.readyState < video.HAVE_ENOUGH_DATA) {
-        timerRef.current = setTimeout(scanFrame, 250)
-        return
-      }
-
-      canvas.width = video.videoWidth
-      canvas.height = video.videoHeight
-      const ctx = canvas.getContext('2d', { willReadFrequently: true })
-      if (!ctx) {
-        timerRef.current = setTimeout(scanFrame, 250)
-        return
-      }
-
-      const digitalZoom = hardwareZoomRef.current ? 1 : zoomRef.current
-      const source = scanSourceRect(video.videoWidth, video.videoHeight, digitalZoom)
-      ctx.drawImage(video, source.sx, source.sy, source.sw, source.sh, 0, 0, canvas.width, canvas.height)
-      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
-      // jsQR is total: a frame with no decodable code (blur, motion, an
-      // empty room) yields `null` rather than throwing — see this module's
-      // header.
-      const result = jsQR(imageData.data, imageData.width, imageData.height, {
-        inversionAttempts: 'attemptBoth',
-      })
-
-      if (result?.data && !doneRef.current) {
-        // Only stop on a code the caller accepts — a stray/foreign QR keeps
-        // scanning rather than freezing the camera on it.
-        if (onScanRef.current(result.data)) {
-          doneRef.current = true
-          stopCamera()
-          return
-        }
-      }
-
-      timerRef.current = setTimeout(scanFrame, 150)
-    }
-
-    start()
+      },
+    })
     return () => {
       mounted = false
       stopCamera()
@@ -316,7 +235,6 @@ export function QRScanner({ onScan, active }: Props) {
           </button>
         </div>
       )}
-      <canvas ref={canvasRef} style={{ display: 'none' }} />
     </div>
   )
 }
